@@ -11,6 +11,15 @@ html,body{width:100%;height:100%;overflow:hidden;font-family:'Quicksand',sans-se
 canvas{position:fixed;top:0;left:0;display:block}
 #ui{position:fixed;top:0;left:0;right:0;bottom:0;pointer-events:none}
 
+#sound-btn {
+  position: absolute; top: 20px; right: 20px;
+  width: 44px; height: 44px; border-radius: 50%;
+  background: rgba(255,255,255,0.82); border: none; cursor: pointer;
+  font-size: 20px; pointer-events: auto;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+  display: flex; align-items: center; justify-content: center;
+}
+
 /* Week bar */
 #week-bar{
   position:absolute;top:16px;left:16px;
@@ -163,6 +172,7 @@ canvas{position:fixed;top:0;left:0;display:block}
 
   <button id="start-btn">▶</button>
   <button id="settings-toggle">⚙️</button>
+  <button id="sound-btn">🔇</button>
 
   <div id="settings-panel">
     <div class="handle"></div>
@@ -176,11 +186,19 @@ canvas{position:fixed;top:0;left:0;display:block}
       <div class="sl-row"><span class="sl-name">Plateau oben</span><input type="range" id="p-ht" min="0" max="8" step=".5" value="0"><span class="sl-val" id="v-ht">0</span></div>
       <div class="sl-row"><span class="sl-name">Ausatmen</span><input type="range" id="p-ex" min="2" max="12" step=".5" value="6"><span class="sl-val" id="v-ex">6</span></div>
       <div class="sl-row"><span class="sl-name">Plateau unten</span><input type="range" id="p-hb" min="0" max="8" step=".5" value="0"><span class="sl-val" id="v-hb">0</span></div>
+
     </div>
     <div class="section">
       <div class="sec-label">Session-Dauer</div>
       <div class="pill-row" id="durations"></div>
-    </div>
+<div class="section">
+      <div class="sec-label">Klangfarbe (Transposition)</div>
+      <div class="sl-row">
+        <span class="sl-name">Tonhöhe</span>
+        <input type="range" id="p-pitch" min="-12" max="12" step="1" value="0">
+        <span class="sl-val" id="v-pitch">0</span>
+      </div>
+ 
     <div class="section">
       <div class="sec-label">Amplitude (Wellenhöhe)</div>
       <div class="sl-row"><span class="sl-name">Höhe</span><input type="range" id="p-amp" min="15" max="58" step="1" value="38"><span class="sl-val" id="v-amp">38%</span></div>
@@ -253,8 +271,9 @@ const S = {
   lastPhase: null,
   breaths: 0,
   ts: null,         // letzter Timestamp
-
-  // Konfiguration
+  pitchShift: 0, // Transposition in Halbtönen (-12 bis +12)
+  
+// Konfiguration
   phases: [{phase:'inhale',duration:4},{phase:'exhale',duration:6}],
   amp: 0.38,
 
@@ -263,10 +282,84 @@ const S = {
   cLine: '#ffffff',
   cHill: '#7ec850',
   cSky:  '#a8c8e8',
+}; // <-- WICHTIG: Hier wird das S-Objekt sauber geschlossen!
+
+// ─ Audio Engine ────────────────────────
+const AudioEngine = {
+  ctx: null,
+  enabled: false,
+  btn: document.getElementById('sound-btn'),
+
+  init() {
+    // Web Audio API darf erst nach Nutzerinteraktion starten (Browser Policy)
+    if (!this.ctx) {
+      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  },
+
+  toggle() {
+    this.enabled = !this.enabled;
+    this.btn.textContent = this.enabled ? '🔊' : '🔇';
+    if (this.enabled) this.init();
+  },
+
+  playPhase(phaseName) {
+    if (!this.enabled || !this.ctx) return;
+
+    // Finde die Dauer der aktuellen Phase aus dem State
+    const phaseObj = S.phases.find(p => p.phase === phaseName);
+    if (!phaseObj || phaseObj.duration <= 0) return;
+
+    // Akkord-Frequenzen definieren (Polyphonie)
+    let chordFreqs = [];
+    
+    // Einatmen: F-Dur Akkord (F4, A4, C5) - Offen, aktivierend
+    if (phaseName === 'inhale') chordFreqs = [349.23, 440.00, 523.25]; 
+    
+    // Ausatmen: E-Moll Akkord (E4, G4, B4) - Erdend, entspannend
+    if (phaseName === 'exhale') chordFreqs = [329.63, 392.00, 493.88]; 
+    
+if (chordFreqs.length > 0) {
+      const duration = phaseObj.duration;
+      
+      // NEU: Faktor zur logarithmischen Tonhöhenverschiebung berechnen
+      const shiftFactor = Math.pow(2, S.pitchShift / 12); 
+      
+      const masterGain = this.ctx.createGain();
+      masterGain.connect(this.ctx.destination);
+      const now = this.ctx.currentTime;
+      
+      masterGain.gain.setValueAtTime(0, now);
+      masterGain.gain.linearRampToValueAtTime(0.3, now + 0.05); 
+      masterGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+      // Für jede Frequenz des Akkords einen Oszillator starten
+      chordFreqs.forEach(baseFreq => {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'triangle'; 
+        
+        // NEU: Basisfrequenz mit dem Transpositions-Faktor multiplizieren
+        osc.frequency.value = baseFreq * shiftFactor; 
+        
+        osc.connect(masterGain);
+        osc.start(now);
+        osc.stop(now + duration); 
+      });
+    }    
+  }
 };
 
+// Event Listener für den Button an die Engine binden
+AudioEngine.btn.addEventListener('click', () => AudioEngine.toggle());
+
 // ─ Easing ──────────────────────────────
-const ease = t => t < .5 ? 4*t*t*t : 1-Math.pow(-2*t+2,3)/2;
+// ... (hier geht dein bestehender Code mit const ease = ... normal weiter)
+
+// ─ Easing ──────────────────────────────
+const ease = t => (1 - Math.cos(t * Math.PI)) / 2;
 
 // ─ Atemwert 0..1 ───────────────────────
 function breathVal(t) {
@@ -478,13 +571,16 @@ function loop(ts) {
     S.rot += spd*dt/r;         // Kugel rollt nach links → dreht sich
 
     // Phasenwechsel erkennen → Quetschen + Atemzüge zählen
-    const cp=currentPhase(S.bt);
-    if(cp!==S.lastPhase){
-      if(S.lastPhase!==null){
-        //S.squishT=.22;
-        if(cp==='inhale'||cp==='exhale') S.breaths+=.5;
+   // Phasenwechsel erkennen → Quetschen + Atemzüge zählen + Audio
+    const cp = currentPhase(S.bt);
+    if (cp !== S.lastPhase) {
+      if (S.lastPhase !== null) {
+        if (cp === 'inhale' || cp === 'exhale') S.breaths += .5;
       }
-      S.lastPhase=cp;
+      S.lastPhase = cp;
+      
+      // NEU: Audio für die neue Phase auslösen
+      AudioEngine.playPhase(cp); 
     }
 S.squish=1;
 //   if(S.squishT>0){
@@ -521,6 +617,7 @@ window.addEventListener('resize',resize);
 // ─ Start/Pause ─────────────────────────
 const btnStart=document.getElementById('start-btn');
 btnStart.addEventListener('click',()=>{
+	AudioEngine.init();
   if(S.sesTime>=S.sesDur){
     S.sesTime=0; S.bt=0; S.breaths=0; S.lastPhase=null;
   }
@@ -754,6 +851,11 @@ document.getElementById('c-ball').addEventListener('input',e=>S.cBall=e.target.v
 document.getElementById('c-line').addEventListener('input',e=>S.cLine=e.target.value);
 document.getElementById('c-hill').addEventListener('input',e=>S.cHill=e.target.value);
 document.getElementById('c-sky').addEventListener('input',e=>S.cSky=e.target.value);
+document.getElementById('p-pitch').addEventListener('input', e => {
+  S.pitchShift = parseInt(e.target.value);
+  const prefix = S.pitchShift > 0 ? '+' : '';
+  document.getElementById('v-pitch').textContent = prefix + S.pitchShift;
+});
 
 // Settings toggle
 document.getElementById('settings-toggle').addEventListener('click',()=>{
